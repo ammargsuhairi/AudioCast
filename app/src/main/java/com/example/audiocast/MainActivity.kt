@@ -1,357 +1,375 @@
-package com.example.audiocast
+package com.ghani.audiocast
 
 import android.Manifest
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.Gravity
-import android.view.View
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.provider.Settings
+import android.util.Base64
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.delay
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
-class MainActivity : Activity() {
+private val Base = Color(0xFF101827)
+private val Surface1 = Color(0xFF182235)
+private val Surface2 = Color(0xFF223049)
+private val Ink = Color(0xFFF4F1EC)
+private val Dim = Color(0xA3F4F1EC)
+private val Accent = Color(0xFFA9C4F0)
 
-    private val reqPerm = 1
-    private val reqProj = 2
-    private val ui = Handler(Looper.getMainLooper())
+private data class Ui(
+    val running: Boolean = false,
+    val listenerOk: Boolean = false,
+    val micOk: Boolean = false,
+    val urls: List<String> = emptyList(),
+    val active: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val app: String = "",
+    val playing: Boolean = false,
+    val art: String? = null
+)
 
-    private val cBg = Color.parseColor("#0E1116")
-    private val cCard = Color.parseColor("#1A1F27")
-    private val cLine = Color.parseColor("#2A303A")
-    private val cText = Color.parseColor("#E8EAED")
-    private val cSub = Color.parseColor("#9AA0A6")
-    private val cBlue = Color.parseColor("#3B82F6")
-    private val cRed = Color.parseColor("#EF4444")
-    private val cGreen = Color.parseColor("#22C55E")
+class MainActivity : ComponentActivity() {
 
-    private var micSelected = false
-    private var currentUrl = ""
-
-    private lateinit var dot: View
-    private lateinit var tvStatus: TextView
-    private lateinit var btnMain: TextView
-    private lateinit var tvClients: TextView
-    private lateinit var segInternal: TextView
-    private lateinit var segMic: TextView
-    private lateinit var segRow: LinearLayout
-    private lateinit var tvModeDesc: TextView
-    private lateinit var addressCard: LinearLayout
-    private lateinit var tvUrl: TextView
-    private lateinit var hintCard: LinearLayout
-
-    private val ticker = object : Runnable {
-        override fun run() {
-            refresh()
-            ui.postDelayed(this, 1000)
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val d = r.data
+        if (r.resultCode == RESULT_OK && d != null) {
+            startForegroundService(
+                Intent(this, CastService::class.java).putExtra("code", r.resultCode).putExtra("data", d)
+            )
         }
     }
 
-    // ---------- helpers UI ----------
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (hasMic()) askProjection()
+        else Toast.makeText(this, "Izin mikrofon dibutuhkan oleh mesin WebRTC", Toast.LENGTH_LONG).show()
+    }
 
-    private fun rounded(color: Int, radius: Int, stroke: Int = 0): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-            if (stroke != 0) setStroke(dp(1), stroke)
-        }
-
-    private fun circle(color: Int): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            setStroke(dp(8), Color.argb(46, 255, 255, 255))
-        }
-
-    private fun tv(t: String, size: Float, color: Int, bold: Boolean = false) =
-        TextView(this).apply {
-            text = t
-            textSize = size
-            setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-        }
-
-    private fun lp(
-        w: Int = LinearLayout.LayoutParams.MATCH_PARENT,
-        h: Int = LinearLayout.LayoutParams.WRAP_CONTENT,
-        top: Int = 0,
-        weight: Float = 0f
-    ) = LinearLayout.LayoutParams(w, h, weight).apply { topMargin = dp(top) }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.statusBarColor = cBg
-        window.navigationBarColor = cBg
-
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(cBg)
-            isFillViewport = true
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(28))
-        }
-        scroll.addView(root)
-
-        // Header
-        root.addView(tv("AudioCast", 30f, cText, true))
-        root.addView(tv("Kirim audio Android ke iPhone lewat hotspot", 14f, cSub), lp(top = 4))
-
-        // Status pill
-        val pill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(cCard, 22, cLine)
-            setPadding(dp(14), dp(10), dp(18), dp(10))
-        }
-        dot = View(this)
-        pill.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(10) })
-        tvStatus = tv("", 14f, cText)
-        pill.addView(tvStatus)
-        root.addView(pill, lp(w = LinearLayout.LayoutParams.WRAP_CONTENT, top = 22))
-
-        // Tombol utama bulat
-        btnMain = tv("MULAI", 20f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.08f
-            setOnClickListener { onMainClick() }
-        }
-        val holder = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        holder.addView(btnMain, LinearLayout.LayoutParams(dp(168), dp(168)))
-        root.addView(holder, lp(top = 30))
-
-        tvClients = tv("", 14f, cSub).apply { gravity = Gravity.CENTER }
-        root.addView(tvClients, lp(top = 16))
-
-        // Pemilih mode
-        root.addView(tv("MODE", 12f, cSub, true).apply { letterSpacing = 0.12f }, lp(top = 28))
-        segRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = rounded(cCard, 16, cLine)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        segInternal = tv("Audio internal", 14f, cSub, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { pickMode(false) }
-        }
-        segMic = tv("Mic + noise cancel", 14f, cSub, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { pickMode(true) }
-        }
-        segRow.addView(segInternal, lp(w = 0, weight = 1f))
-        segRow.addView(segMic, lp(w = 0, weight = 1f))
-        root.addView(segRow, lp(top = 8))
-
-        tvModeDesc = tv("", 13f, cSub)
-        root.addView(tvModeDesc, lp(top = 10))
-
-        // Kartu alamat (muncul saat aktif)
-        addressCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(cCard, 16, cLine)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            visibility = View.GONE
-        }
-        addressCard.addView(tv("Buka alamat ini di Safari iPhone", 13f, cSub))
-        tvUrl = tv("", 20f, cBlue, true).apply { setTextIsSelectable(true) }
-        addressCard.addView(tvUrl, lp(top = 8))
-        val copy = tv("Salin alamat", 14f, cText, true).apply {
-            gravity = Gravity.CENTER
-            background = rounded(Color.TRANSPARENT, 12, cLine)
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { copyUrl() }
-        }
-        addressCard.addView(copy, lp(top = 14))
-        root.addView(addressCard, lp(top = 22))
-
-        // Kartu panduan (muncul saat belum aktif)
-        hintCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(cCard, 16, cLine)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-        }
-        hintCard.addView(tv("Cara pakai", 14f, cText, true))
-        hintCard.addView(
-            tv(
-                "1. Nyalain hotspot di Android\n" +
-                    "2. Sambungin iPhone ke hotspot itu\n" +
-                    "3. Tekan MULAI, lalu kasih izin\n" +
-                    "4. Buka alamat yang muncul di Safari iPhone",
-                13f, cSub
-            ).apply { setLineSpacing(0f, 1.25f) },
-            lp(top = 8)
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
-        root.addView(hintCard, lp(top = 22))
-
-        setContentView(scroll)
-        updateModeUi()
+        setContent { App() }
     }
 
-    override fun onResume() {
-        super.onResume()
-        ui.post(ticker)
-    }
+    // ---------- logika ----------
 
-    override fun onPause() {
-        super.onPause()
-        ui.removeCallbacks(ticker)
-    }
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    // ---------- aksi ----------
-    private fun onMainClick() {
+    private fun onMain() {
         if (CastService.running) {
-            stopService(Intent(this, CastService::class.java))
-        } else {
-            begin()
+            startService(Intent(this, CastService::class.java).setAction(CastService.ACTION_STOP))
+            return
         }
-        ui.postDelayed({ refresh() }, 600)
-    }
-
-    private fun pickMode(mic: Boolean) {
-        if (CastService.running) return
-        micSelected = mic
-        updateModeUi()
-    }
-
-    private fun updateModeUi() {
-        styleSeg(segInternal, !micSelected)
-        styleSeg(segMic, micSelected)
-        tvModeDesc.text = if (micSelected) {
-            "Ngerekam lewat mic HP, dengan noise suppression. Cocok buat suara navigasi Google Maps. " +
-                "Pakai headset di iPhone biar nggak feedback."
-        } else {
-            "Nangkep audio internal (musik, video, game). Kualitas paling bagus, " +
-                "tapi suara navigasi Google Maps nggak ikut."
-        }
-    }
-
-    private fun styleSeg(v: TextView, selected: Boolean) {
-        v.setTextColor(if (selected) Color.WHITE else cSub)
-        v.background = if (selected) rounded(cBlue, 12) else null
-    }
-
-    private fun copyUrl() {
-        if (currentUrl.isEmpty()) return
-        val cm = getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("url", currentUrl))
-        Toast.makeText(this, "Alamat disalin", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun begin() {
-        val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
-        val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) proceed() else requestPermissions(missing.toTypedArray(), reqPerm)
-    }
-
-    private fun proceed() {
-        if (micSelected) {
-            startForegroundService(Intent(this, CastService::class.java).putExtra("mic", true))
-            ui.postDelayed({ refresh() }, 800)
-        } else {
-            askProjection()
-        }
+        val need = mutableListOf<String>()
+        if (!hasMic()) need += Manifest.permission.RECORD_AUDIO
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) need += Manifest.permission.POST_NOTIFICATIONS
+        if (need.isEmpty()) askProjection() else permLauncher.launch(need.toTypedArray())
     }
 
     private fun askProjection() {
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        startActivityForResult(mpm.createScreenCaptureIntent(), reqProj)
+        projectionLauncher.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, perms, results)
-        if (code == reqPerm) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                proceed()
-            } else {
-                Toast.makeText(this, "Izin rekam audio wajib dikasih", Toast.LENGTH_LONG).show()
-            }
-        }
+    private fun openListenerSettings() {
+        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == reqProj) {
-            if (resultCode == RESULT_OK && data != null) {
-                val i = Intent(this, CastService::class.java)
-                    .putExtra("code", resultCode)
-                    .putExtra("data", data)
-                startForegroundService(i)
-                ui.postDelayed({ refresh() }, 800)
-            } else {
-                Toast.makeText(this, "Izin capture ditolak", Toast.LENGTH_LONG).show()
-            }
-        }
+    private fun readUi(): Ui {
+        val s = NowPlaying.snapshot()
+        return Ui(
+            running = CastService.running,
+            listenerOk = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName),
+            micOk = hasMic(),
+            urls = localUrls(),
+            active = s.optBoolean("active"),
+            title = s.optString("title"),
+            artist = s.optString("artist"),
+            app = s.optString("app"),
+            playing = s.optBoolean("playing"),
+            art = if (s.isNull("art")) null else s.optString("art")
+        )
     }
+
+    private fun localUrls(): List<String> = try {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .sortedByDescending { it.name.startsWith("ap") || it.name.startsWith("swlan") || it.name == "wlan1" }
+            .flatMap { n ->
+                n.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
+                    .map { "http://${it.hostAddress}:${CastService.PORT}" }
+            }
+    } catch (e: Exception) { emptyList() }
 
     // ---------- tampilan ----------
-    private fun refresh() {
-        val on = CastService.running
-        if (on) {
-            micSelected = CastService.micMode
-            updateModeUi()
-        }
 
-        btnMain.text = if (on) "STOP" else "MULAI"
-        btnMain.background = circle(if (on) cRed else cBlue)
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (on) cGreen else cSub)
-        }
-        tvStatus.text = if (on) {
-            "Aktif, mode ${if (CastService.micMode) "mic" else "audio internal"}"
-        } else {
-            "Belum aktif"
-        }
-        tvClients.text = if (on) "iPhone terhubung: ${CastService.clientCount}" else "Tekan tombol buat mulai"
-        segRow.alpha = if (on) 0.5f else 1f
+    @Composable
+    private fun App() {
+        var ui by remember { mutableStateOf(readUi()) }
+        LaunchedEffect(Unit) { while (true) { ui = readUi(); delay(1000) } }
 
-        addressCard.visibility = if (on) View.VISIBLE else View.GONE
-        hintCard.visibility = if (on) View.GONE else View.VISIBLE
-        if (on) {
-            val ips = localIps()
-            if (ips.isEmpty()) {
-                currentUrl = ""
-                tvUrl.text = "IP belum ketemu. Pastikan hotspot udah nyala."
-            } else {
-                val urls = ips.map { "http://$it:${CastService.PORT}" }
-                currentUrl = urls.first()
-                tvUrl.text = urls.joinToString("\n")
+        MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Base, surface = Surface1, onSurface = Ink)) {
+            Column(
+                Modifier.fillMaxSize().background(Base).systemBarsPadding()
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 14.dp)
+            ) {
+                Header(ui.running)
+                Spacer(Modifier.height(26.dp))
+                NowPlayingCard(ui)
+                Spacer(Modifier.height(16.dp))
+                MainButton(ui.running) { onMain() }
+                if (ui.running) {
+                    Spacer(Modifier.height(16.dp))
+                    AddressCard(ui.urls)
+                }
+                Spacer(Modifier.height(16.dp))
+                Checklist(ui) { openListenerSettings() }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
+}
 
-    private fun localIps(): List<String> {
-        val out = mutableListOf<String>()
-        try {
-            for (ni in NetworkInterface.getNetworkInterfaces()) {
-                if (!ni.isUp || ni.isLoopback) continue
-                val n = ni.name.lowercase()
-                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("v4-") || n.startsWith("tun")) continue
-                for (a in ni.inetAddresses) {
-                    if (a is Inet4Address && a.isSiteLocalAddress) out += a.hostAddress ?: continue
+private fun Modifier.card(): Modifier =
+    this.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Surface1).padding(18.dp)
+
+@Composable
+private fun Header(live: Boolean) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Audiocast", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Suara Android, didengar di iPhone", color = Dim, fontSize = 14.sp)
+        }
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(Surface1)
+                .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PulseDot(live)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (live) "Siaran aktif" else "Siaran mati",
+                color = if (live) Ink else Dim, fontSize = 13.sp, fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+private fun PulseDot(on: Boolean) {
+    val t = rememberInfiniteTransition(label = "pulse")
+    val s by t.animateFloat(1f, 2.6f, infiniteRepeatable(tween(1500, easing = LinearOutSlowInEasing), RepeatMode.Restart), label = "s")
+    val a by t.animateFloat(0.55f, 0f, infiniteRepeatable(tween(1500, easing = LinearOutSlowInEasing), RepeatMode.Restart), label = "a")
+    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        if (on) Box(Modifier.size(8.dp).scale(s).alpha(a).background(Accent, CircleShape))
+        Box(Modifier.size(8.dp).background(if (on) Accent else Dim, CircleShape))
+    }
+}
+
+@Composable
+private fun NowPlayingCard(ui: Ui) {
+    val bmp = remember(ui.art) {
+        ui.art?.let {
+            runCatching {
+                val b = Base64.decode(it, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Row(Modifier.card(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(88.dp).clip(RoundedCornerShape(16.dp)).background(Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Text("♪", color = Dim, fontSize = 32.sp)
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            when {
+                ui.active -> {
+                    Text(ui.title.ifBlank { "Tanpa judul" }, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                    if (ui.artist.isNotBlank())
+                        Text(ui.artist, color = Dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (ui.playing) "Dari ${ui.app}" else "Dari ${ui.app} (dijeda)",
+                        color = Dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                !ui.listenerOk -> {
+                    Text("Lagu belum terbaca", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Aktifkan akses notifikasi di bagian bawah.", color = Dim, fontSize = 14.sp, lineHeight = 19.sp)
+                }
+                else -> {
+                    Text("Belum ada lagu", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Putar musik di Android, tampilannya sama dengan yang muncul di iPhone.",
+                        color = Dim, fontSize = 14.sp, lineHeight = 19.sp)
                 }
             }
-        } catch (_: Exception) {
         }
-        return out.sortedBy { if (it.startsWith("192.168.")) 0 else 1 }
+    }
+}
+
+@Composable
+private fun MainButton(live: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (live) Surface2 else Ink, label = "bg")
+    val fg by animateColorAsState(if (live) Ink else Base, label = "fg")
+    Button(
+        onClick, Modifier.fillMaxWidth().height(60.dp), shape = RoundedCornerShape(30.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = fg)
+    ) {
+        Text(if (live) "Berhenti siarkan" else "Mulai siarkan", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun AddressCard(urls: List<String>) {
+    val ctx = LocalContext.current
+    Column(Modifier.card()) {
+        if (urls.isEmpty()) {
+            Text("Alamat belum tersedia", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text("Nyalakan hotspot Android, alamat untuk iPhone akan muncul di sini.", color = Dim, fontSize = 14.sp, lineHeight = 19.sp)
+        } else {
+            Text("Buka alamat ini di Safari iPhone", color = Dim, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(urls.first(), color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+            urls.drop(1).forEach { Text(it, color = Dim, fontSize = 14.sp, fontFamily = FontFamily.Monospace) }
+            Spacer(Modifier.height(10.dp))
+            TextButton(
+                onClick = {
+                    ctx.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("url", urls.first()))
+                    Toast.makeText(ctx, "Alamat disalin", Toast.LENGTH_SHORT).show()
+                },
+                contentPadding = PaddingValues(0.dp)
+            ) { Text("Salin alamat", color = Accent, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+        }
+    }
+}
+
+@Composable
+private fun Checklist(ui: Ui, onAccess: () -> Unit) {
+    Column(Modifier.card()) {
+        Text("Sebelum mulai", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        CheckRow(
+            ok = ui.urls.isNotEmpty(),
+            title = "Jaringan hotspot",
+            sub = if (ui.urls.isNotEmpty()) "Terdeteksi, iPhone tinggal konek ke hotspot ini."
+            else "Nyalakan hotspot Android lalu sambungkan iPhone ke sana."
+        )
+        HorizontalDivider(color = Color(0x14FFFFFF))
+        CheckRow(
+            ok = ui.listenerOk,
+            title = "Akses notifikasi",
+            sub = if (ui.listenerOk) "Judul dan sampul lagu bisa dibaca."
+            else "Dibutuhkan supaya lagu yang diputar tampil di iPhone. Notifikasi lain tidak dibaca.",
+            action = if (ui.listenerOk) null else "Aktifkan",
+            onAction = onAccess
+        )
+        HorizontalDivider(color = Color(0x14FFFFFF))
+        CheckRow(
+            ok = ui.micOk,
+            title = "Izin rekam audio",
+            sub = "Android akan menanyakan izin rekam layar, tapi yang diambil hanya audio. Layar tidak disiarkan."
+        )
+    }
+}
+
+@Composable
+private fun CheckRow(ok: Boolean, title: String, sub: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.Top) {
+        Box(
+            Modifier.size(26.dp).clip(CircleShape)
+                .background(if (ok) Accent else Color.Transparent)
+                .then(if (ok) Modifier else Modifier.border(1.5.dp, Dim, CircleShape)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (ok) Text("✓", color = Base, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(sub, color = Dim, fontSize = 13.sp, lineHeight = 18.sp)
+            if (action != null) {
+                TextButton(onAction, contentPadding = PaddingValues(0.dp)) {
+                    Text(action, color = Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+            }
+        }
     }
 }
